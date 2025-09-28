@@ -1,0 +1,392 @@
+Agent2Agent (A2A) Protocol Specification
+Version: v0.2.5
+
+1. Introduction
+   The Agent2Agent (A2A) Protocol is an open standard designed to facilitate communication and interoperability
+   between independent, potentially opaque AI agent systems. In an ecosystem where agents might be built using
+   different frameworks, languages, or by different vendors, A2A provides a common language and interaction model.
+
+   Its primary goal is to enable agents to:
+     • Discover each other’s capabilities.
+     • Negotiate interaction modalities (text, files, structured data).
+     • Manage collaborative tasks.
+     • Securely exchange information to achieve user goals without needing access to each other’s internal state,
+       memory, or tools.
+
+   1.1 Key Goals of A2A
+     • Interoperability: Bridge communication gaps across disparate agent systems.
+     • Collaboration: Let agents delegate tasks, exchange context, and work together on complex user requests.
+     • Discovery: Allow dynamic discovery of capabilities of other agents.
+     • Flexibility: Support synchronous request/response, streaming updates, asynchronous push notifications.
+     • Security: Use standard web security practices appropriate for enterprise settings.
+     • Asynchronicity: Naturally handle long-running tasks and human-in-the-loop interactions.
+
+   1.2 Guiding Principles
+     • Simple: Reuse standards (HTTP, JSON-RPC 2.0, Server-Sent Events).
+     • Enterprise Ready: Include authentication, authorization, security, privacy, tracing, monitoring.
+     • Async First: Designed for potentially long tasks, interactive input required etc.
+     • Modality Agnostic: Support different content types (text, structured data, files, etc.).
+     • Opaque Execution: Agents collaborate via declared capabilities; internals remain private.
+
+2. Core Concepts Summary
+   • A2A Client: Initiates requests on behalf of a user or another system.
+   • A2A Server (Remote Agent): Agent system exposing an HTTP endpoint compliant with A2A, handling tasks.
+   • Agent Card: JSON metadata document published by the A2A Server; describes identity, skills, endpoint,
+     auth, etc.
+   • Message: A communication unit between client and remote agent; has role (user/agent) and content parts.
+   • Task: Fundamental unit of work, identified by unique ID; has lifecycle states.
+   • Part: Piece of content in Message or Artifact (TextPart, FilePart, DataPart).
+   • Artifact: Output produced by agent from a task (document, file, structured data).
+   • Streaming (SSE): Real-time updates for tasks via Server-Sent Events.
+   • Push Notifications: Asynchronous updates via webhooks for long or offline tasks.
+   • Context: Optional identifier to group related tasks.
+   • Extension: Mechanism for additional functionality beyond core spec.
+
+3. Transport and Format
+
+   3.1 Transport Protocol
+     • MUST use HTTP or HTTPS.
+     • A2A Server exposes its service at a URL in its AgentCard.
+
+   3.2 Data Format
+     • Uses JSON-RPC 2.0 for all request/response payloads (apart from SSE wrappers).
+     • Client requests and server responses MUST follow JSON-RPC 2.0 spec.
+     • Content-Type header for JSON-RPC payloads SHOULD be “application/json”.
+
+   3.3 Streaming Transport (Server-Sent Events)
+     • When streaming (methods like message/stream or tasks/resubscribe):
+       – HTTP response status 200 OK, Content-Type: text/event-stream.
+       – Body is an SSE stream; each SSE `data` field contains a full JSON-RPC 2.0 response object of type
+         SendStreamingMessageResponse.
+
+4. Authentication and Authorization
+
+   4.1 Transport Security
+     • For production, use HTTPS.
+     • SHA/TLS version recommendations: TLS 1.3+ with strong cipher suites.
+
+   4.2 Server Identity Verification
+     • Clients SHOULD verify server TLS certificate against trusted certificate authorities.
+
+   4.3 Client/User Identity & Authentication Process
+     1. Clients discover auth scheme(s) via the `authentication` field in AgentCard (e.g. Bearer, Basic, ApiKey).
+     2. Client obtains credentials out-of-band (outside A2A protocol).
+     3. Client includes credentials in HTTP headers (e.g. Authorization: Bearer <token>).
+
+   4.4 Server Responsibilities for Authentication
+     • Must authenticate incoming requests based on AgentCard’s declared auth requirements.
+     • Use HTTP status codes 401 Unauthorized or 403 Forbidden as needed.
+     • Provide WWW-Authenticate header when responding with 401 to indicate required auth scheme(s).
+
+   4.5 In-Task Authentication (Secondary Credentials)
+     • If a task requires additional credentials for a different system:
+       1. Task transitions to `auth-required` state.
+       2. TaskStatus.message (often via a DataPart) SHOULD provide details of required secondary auth.
+       3. Client obtains those credentials out-of-band and sends them in a subsequent message/send or message/stream.
+
+   4.6 Authorization
+     • After authentication, server decides which actions are allowed based on client identity.
+     • Authorization may depend on:
+         – which skills are requested,
+         – what actions are part of the task,
+         – data access policies,
+         – OAuth scopes (if applicable).
+     • Principle of least privilege should be followed.
+
+5. Agent Discovery: The Agent Card
+
+   5.1 Purpose
+     • Agent Card is a JSON document that agents publish.
+     • Describes server’s identity, endpoint, skills, authentication requirements, etc.
+     • Enables clients to discover agents and plan interactions.
+
+   5.2 Discovery Mechanisms
+     • Well-Known URI (recommended location).  
+     • Registries or catalogs of agents.  
+     • Direct configuration (preconfigured URL or card content).
+
+   5.3 Recommended Location
+     • Well-known URI: `https://{server_domain}/.well-known/agent.json`
+
+   5.4 Security of Agent Cards
+     • If the card contains sensitive info, protect the endpoint (mTLS, network restrictions, auth).
+     • Do NOT include plaintext secrets in the Agent Card. Use more secure/auth-based schemes.
+
+   5.5 AgentCard Object Structure
+
+     AgentCard fields:
+       – protocolVersion (string, required)
+       – name (string, required)
+       – description (string, required)
+       – url (string, required)
+       – preferredTransport? (string, optional)
+       – additionalInterfaces? (AgentInterface[] optional)
+       – iconUrl? (string optional)
+       – provider? (AgentProvider optional)
+       – version (string, required)
+       – documentationUrl? (string optional)
+       – capabilities (AgentCapabilities required)
+       – securitySchemes? (map from scheme name to SecurityScheme)
+       – security? (array of required scheme + scopes)
+       – defaultInputModes (string[] required)
+       – defaultOutputModes (string[] required)
+       – skills (AgentSkill[] required; at least one skill if agent acts)
+       – supportsAuthenticatedExtendedCard? (boolean optional)
+
+   5.5.1 AgentProvider Object
+     • organization: string (required)
+     • url: string (required)
+
+   5.5.2 AgentCapabilities Object
+     • streaming?: boolean (default false)
+     • pushNotifications?: boolean (default false)
+     • stateTransitionHistory?: boolean (default false)
+     • extensions?: AgentExtension[] (optional)
+
+   5.5.2.1 AgentExtension Object
+     • uri: string (required)
+     • description?: string
+     • required?: boolean
+     • params?: object (map of string to any)
+
+   5.5.3 SecurityScheme Object
+     • Describes authentication requirements
+     • Mirrors OpenAPI Security Scheme object (e.g. APIKey, HTTP, OAuth2, OpenIdConnect)
+
+   5.5.4 AgentSkill Object
+     • id: string, unique within agent
+     • name: string
+     • description: string
+     • tags: string[] (for discoverability)
+     • examples?: string[] (use cases or prompts)
+     • inputModes?: string[] (media types) – overrides default
+     • outputModes?: string[] – overrides default
+
+   5.6 Sample Agent Card
+     { “protocolVersion”: “0.2.9”,
+       “name”: “GeoSpatial Route Planner Agent”,
+       “description”: “…”, 
+       “url”: “https://…”, 
+       “provider”: { … },
+       “iconUrl”: “…”, “version”: “1.2.0”, “documentationUrl”: “…”, 
+       “capabilities”: { streaming: true, pushNotifications: true, stateTransitionHistory: false },
+       “securitySchemes”: { “google”: { type: openIdConnect, openIdConnectUrl: “… ” } },
+       “security”: [ { “google”: [“openid”, “profile”, “email”] } ],
+       “defaultInputModes”: [“application/json”, “text/plain”],
+       “defaultOutputModes”: [“application/json”, “image/png”],
+       “skills”: [
+         { id: “route-optimizer-traffic”, name: “Traffic-Aware Route Optimizer”, description: “…”, tags: […], examples: […], inputModes […], outputModes […] },
+         { … second skill … }
+       ],
+        “supportsAuthenticatedExtendedCard”: true
+     }
+
+6. Protocol Data Objects
+
+   6.1 Task Object
+     • id: string (unique task identifier)
+     • contextId: string (context grouping)
+     • status: TaskStatus
+     • history?: Message[] (optional recent messages)
+     • artifacts?: Artifact[] (outputs)
+     • metadata?: key/value
+     • kind: “task”
+
+   6.2 TaskStatus Object
+     • state: TaskState (required)
+     • message?: Message (optional)
+     • timestamp?: string (ISO 8601)
+
+   6.3 TaskState Enum
+     Possible states:
+       submitted
+       working
+       input-required
+       completed
+       canceled
+       failed
+       rejected
+       auth-required
+       unknown
+
+     Some are terminal states (completed, canceled, failed, rejected, unknown). Others allow continuation or pause.
+
+   6.4 Message Object
+     • role: “user” or “agent”
+     • parts: Part[] (at least one)
+     • metadata?: key/value
+     • extensions?: string[]
+     • referenceTaskIds?: string[]
+     • messageId: string
+     • taskId?: string
+     • contextId?: string
+     • kind: “message”
+
+   6.5 Part Union Type
+     A Part must be one of:
+       – TextPart: { kind: “text”, text: string, metadata? }
+       – FilePart: { kind: “file”, file: FileWithBytes | FileWithUri, metadata? }
+       – DataPart: { kind: “data”, data: object, metadata? }
+
+   6.6 FileWithBytes / FileWithUri
+     – FileWithBytes: contains `bytes` (base64), optional name and mimeType.
+     – FileWithUri: contains `uri` to file, optional name and mimeType.
+
+   6.7 Artifact Object
+     • artifactId: string
+     • name?: string
+     • description?: string
+     • parts: Part[] (must have at least one)
+     • metadata?: key/value
+     • extensions?: string[]
+
+   6.8 PushNotificationConfig Object
+     • id?: string
+     • url: string (HTTPS webhook URL)
+     • token?: string (opaque token to validate notifications)
+     • authentication?: PushNotificationAuthenticationInfo
+
+   6.9 PushNotificationAuthenticationInfo Object
+     • schemes: string[] (e.g. “Bearer”, “ApiKey”)
+     • credentials?: string (static, if used)
+
+   6.10 TaskPushNotificationConfig Object
+     • taskId: string
+     • pushNotificationConfig: PushNotificationConfig
+
+   6.11 JSON-RPC Structures
+     6.11.1 JSONRPCRequest
+       • jsonrpc: “2.0”
+       • method: string
+       • params: object or omitted if no params
+       • id: string | number | null (non-null for requests expecting response)
+
+     6.11.2 JSONRPCResponse
+       • jsonrpc: “2.0”
+       • id: same as in request or null if error in id detection
+       • result OR error (mutually exclusive)
+
+     6.12 JSONRPCError
+       • code: integer
+       • message: string
+       • data?: any additional info
+
+7. Protocol RPC Methods
+
+   All RPC methods are HTTP POSTs to the agent’s `url` from AgentCard. Body is a JSONRPCRequest; response is JSONRPCResponse or, for streaming, an SSE.
+
+   7.1 message/send
+     • Use to initiate or continue task or interaction synchronously or via polling.
+     • Params: MessageSendParams
+     • Result: Task or Message
+     • Error: JSONRPCError
+     • If task already terminal, message/send should error.
+
+     MessageSendParams includes:
+       – message: Message
+       – configuration?: MessageSendConfiguration
+       – metadata?: key/value
+
+     MessageSendConfiguration includes:
+       – acceptedOutputModes: string[] (what media types client accepts)
+       – historyLength?: integer
+       – pushNotificationConfig?: PushNotificationConfig
+       – blocking?: boolean
+
+   7.2 message/stream
+     • Similar to message/send but subscribes client to real-time updates via SSE.
+     • Requires server capability `streaming: true`.
+     • If task is terminal, sending will error.
+     • Params: same as message/send
+     • On success: HTTP 200 OK, Content-Type text/event-stream
+     • Body: SSEs with data field wrapping JSONRPC responses: SendStreamingMessageResponse
+     • On failure: standard HTTP error
+
+     SendStreamingMessageResponse:
+       – On success: result is Message or Task or TaskStatusUpdateEvent or TaskArtifactUpdateEvent
+       – Or JSONRPCError
+
+     TaskStatusUpdateEvent:
+       • taskId, contextId, kind = “status-update”
+       • status: TaskStatus
+       • final: boolean (true = last status; server may close stream)
+
+     TaskArtifactUpdateEvent:
+       • taskId, contextId, kind = “artifact-update”
+       • artifact: Artifact (could be partial or full)
+       • append?: boolean
+       • lastChunk?: boolean
+       • metadata?: key/value
+
+   7.3 tasks/get
+     • To poll/check the current state of a task.
+     • Params: TaskQueryParams (includes id and optional historyLength)
+     • Result: Task
+     • Error: JSONRPCError (e.g. if task not found)
+
+   7.4 tasks/cancel
+     • To request cancellation of a task.
+     • Params: TaskIdParams
+     • Result: Task (post-cancellation state; ideally “canceled” if successful)
+     • Error: JSONRPCError (if not cancelable, or not found, etc.)
+
+   7.5 tasks/pushNotificationConfig/set
+     • Sets or updates push notification configuration for a task.
+     • Requires server with capabilities.pushNotifications = true
+     • Params: TaskPushNotificationConfig
+     • Result: same type; server may mask sensitive data in response
+     • Error: JSONRPCError
+
+   7.6 tasks/pushNotificationConfig/get
+     • Retrieves current push notification config for task
+     • Requires pushNotifications support
+     • Params: GetTaskPushNotificationConfigParams
+     • Result: TaskPushNotificationConfig
+     • Error: JSONRPCError
+
+   7.7 tasks/pushNotificationConfig/list
+     • Lists all push notification configs associated with a task
+     • Requires pushNotifications support
+     • Params: ListTaskPushNotificationConfigParams
+     • Result: array of TaskPushNotificationConfig
+     • Error: JSONRPCError
+
+   7.8 tasks/pushNotificationConfig/delete
+     • Deletes a push notification configuration
+     • Requires pushNotifications support
+     • Params: DeleteTaskPushNotificationConfigParams
+     • Result: null on success
+     • Error: JSONRPCError
+
+8. Error Handling
+
+   8.1 Standard JSON-RPC Errors
+     • Uses JSONRPCError object with code, message, optional data.
+
+   8.2 A2A-Specific Errors
+     • Defined for cases like TaskNotFound, TaskNotCancelable, PushNotificationNotSupported, etc.
+
+9. Common Workflows & Examples
+
+   9.1 Fetching Authenticated Extended Agent Card
+   9.2 Basic Execution (Synchronous / Polling Style)
+   9.3 Streaming Task Execution (SSE)
+   9.4 Multi-Turn Interaction (Input Required)
+   9.5 Push Notification Setup and Usage
+   9.6 File Exchange (Upload and Download)
+   9.7 Structured Data Exchange (Requesting and Providing JSON)
+
+10. Appendices
+
+   10.1 Relationship to MCP (Model Context Protocol)
+   10.2 Security Considerations Summary
+
+---
+
+References / Notes:
+- All request/response payloads follow JSON-RPC 2.0. :contentReference[oaicite:0]{index=0}  
+- AgentCard well-known URI is recommended: `/ .well-known/agent.json` on agent domain. :contentReference[oaicite:1]{index=1}  
+- Transport over HTTPS; TLS 1.3+ recommended. :contentReference[oaicite:2]{index=2}  
+- Task life-cycle states are defined and some are terminal. :contentReference[oaicite:3]{index=3}  
+- Streaming via Server-Sent Events; requires capability declared in AgentCard. :contentReference[oaicite:4]{index=4}  
+
